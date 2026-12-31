@@ -5788,6 +5788,7 @@ template <size_t size>
 class facebook::react::RCTIdentifierPool {
   public int dequeue();
   public void enqueue(int index);
+  public void markUsed(int index);
   public void reset();
 }
 

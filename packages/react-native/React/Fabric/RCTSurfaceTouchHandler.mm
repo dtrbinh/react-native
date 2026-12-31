@@ -205,11 +205,42 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
   }
 }
 
+/*
+ * Returns -1 when the active touches hold every identifier.
+ */
+- (int)_dequeueIdentifier
+{
+  int identifier = _identifierPool.dequeue();
+  if (identifier < 0) {
+    // Reclaim leaked identifiers by keeping only those that an active touch holds.
+    _identifierPool.reset();
+    for (const auto &pair : _activeTouches) {
+      _identifierPool.markUsed(pair.second.touch.identifier);
+    }
+    identifier = _identifierPool.dequeue();
+  }
+  return identifier;
+}
+
 - (void)_registerTouches:(NSSet<UITouch *> *)touches
 {
   for (UITouch *touch in touches) {
+    auto iterator = _activeTouches.find(touch);
+    if (iterator != _activeTouches.end()) {
+      // Taking another identifier would leak it, because `emplace` does not replace an existing entry.
+      RCTLogWarn(@"Inconsistency between local and UIKit touch registries");
+      UpdateActiveTouchWithUITouch(iterator->second, touch, _rootComponentView, _viewOriginOffset);
+      continue;
+    }
+
+    int identifier = [self _dequeueIdentifier];
+    if (identifier < 0) {
+      RCTLogWarn(@"Ignoring a touch because every touch identifier is in use");
+      continue;
+    }
+
     auto activeTouch = CreateTouchWithUITouch(touch, _rootComponentView, _viewOriginOffset);
-    activeTouch.touch.identifier = _identifierPool.dequeue();
+    activeTouch.touch.identifier = identifier;
     _activeTouches.emplace(touch, activeTouch);
   }
 }
@@ -391,8 +422,10 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
 
     // Force-unregistering all the touches.
     _activeTouches.clear();
-    _identifierPool.reset();
   }
+
+  // Identifiers can leak while no touch is active, so this must not depend on `_activeTouches`.
+  _identifierPool.reset();
 }
 
 - (BOOL)canPreventGestureRecognizer:(__unused UIGestureRecognizer *)preventedGestureRecognizer

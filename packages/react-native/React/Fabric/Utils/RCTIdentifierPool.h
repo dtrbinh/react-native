@@ -19,15 +19,22 @@ class RCTIdentifierPool {
     usage[index] = false;
   }
 
+  void markUsed(int index)
+  {
+    usage[index] = true;
+  }
+
+  // Returns -1 when every identifier is in use.
   int dequeue()
   {
-    while (true) {
+    for (size_t attempt = 0; attempt < size; attempt++) {
       if (!usage[lastIndex]) {
         usage[lastIndex] = true;
         return lastIndex;
       }
       lastIndex = (lastIndex + 1) % size;
     }
+    return -1;
   }
 
   void reset()
@@ -39,7 +46,7 @@ class RCTIdentifierPool {
 
  private:
   std::bitset<size> usage;
-  int lastIndex;
+  int lastIndex{0};
 };
 
 } // namespace facebook::react
