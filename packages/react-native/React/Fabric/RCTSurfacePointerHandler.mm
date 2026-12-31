@@ -8,6 +8,7 @@
 #import "RCTSurfacePointerHandler+Internal.h"
 
 #import <React/RCTIdentifierPool.h>
+#import <React/RCTLog.h>
 #import <React/RCTReactTaggedView.h>
 #import <React/RCTUtils.h>
 #import <React/RCTViewComponentView.h>
@@ -528,9 +529,35 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
 
 #pragma mark - UITouch to ActivePointer management
 
+/*
+ * Returns -1 when the active pointers hold every identifier.
+ */
+- (int)_dequeueIdentifier
+{
+  int identifier = _identifierPool.dequeue();
+  if (identifier < 0) {
+    // Reclaim leaked identifiers by keeping only those that an active pointer holds.
+    _identifierPool.reset();
+    for (const auto &pair : _activePointers) {
+      // The mouse and the pencil have reserved identifiers, which do not come from the pool.
+      if (pair.second.identifier >= kTouchIdentifierPoolOffset) {
+        _identifierPool.markUsed(static_cast<int>(pair.second.identifier - kTouchIdentifierPoolOffset));
+      }
+    }
+    identifier = _identifierPool.dequeue();
+  }
+  return identifier;
+}
+
 - (void)_registerTouches:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event
 {
   for (UITouch *touch in touches) {
+    if (_activePointers.find(touch) != _activePointers.end()) {
+      // Taking another identifier would leak it, because `emplace` does not replace an existing entry.
+      RCTLogWarn(@"Inconsistency between local and UIKit touch registries");
+      continue;
+    }
+
     ActivePointer activePointer = {};
 
     // Determine the identifier of the Pointer and if it is the primary pointer
@@ -544,15 +571,21 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
         activePointer.identifier = kPencilPointerId;
         activePointer.isPrimary = true;
         break;
-      default:
+      default: {
+        int identifier = [self _dequeueIdentifier];
+        if (identifier < 0) {
+          RCTLogWarn(@"Ignoring a touch because every touch identifier is in use");
+          continue;
+        }
         // use the identifier pool offset to ensure no conflicts between the reserved IDs and the
         // touch IDs
-        activePointer.identifier = _identifierPool.dequeue() + kTouchIdentifierPoolOffset;
+        activePointer.identifier = identifier + kTouchIdentifierPoolOffset;
         if (_primaryTouchPointerId == -1) {
           _primaryTouchPointerId = activePointer.identifier;
           activePointer.isPrimary = true;
         }
         break;
+      }
     }
 
     // If the pointer has not been marked as hovering over views before the touch started, we register
@@ -574,8 +607,8 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
 {
   for (UITouch *touch in touches) {
     auto iterator = _activePointers.find(touch);
-    RCTAssert(iterator != _activePointers.end(), @"Inconsistency between local and UIKit touch registries");
     if (iterator == _activePointers.end()) {
+      RCTLogWarn(@"Inconsistency between local and UIKit touch registries");
       continue;
     }
     UpdateActivePointerWithUITouch(iterator->second, touch, event, _rootComponentView);
@@ -586,8 +619,8 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
 {
   for (UITouch *touch in touches) {
     auto iterator = _activePointers.find(touch);
-    RCTAssert(iterator != _activePointers.end(), @"Inconsistency between local and UIKit touch registries");
     if (iterator == _activePointers.end()) {
+      RCTLogWarn(@"Inconsistency between local and UIKit touch registries");
       continue;
     }
     auto &activePointer = iterator->second;
@@ -618,8 +651,8 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
 
   for (UITouch *touch in touches) {
     auto iterator = _activePointers.find(touch);
-    RCTAssert(iterator != _activePointers.end(), @"Inconsistency between local and UIKit touch registries");
     if (iterator == _activePointers.end()) {
+      RCTLogWarn(@"Inconsistency between local and UIKit touch registries");
       continue;
     }
     activePointers.push_back(iterator->second);
@@ -741,8 +774,10 @@ RCT_NOT_IMPLEMENTED(-(instancetype)initWithTarget : (id)target action : (SEL)act
 
     // Force-unregistering all the pointers
     _activePointers.clear();
-    _identifierPool.reset();
   }
+
+  // Identifiers can leak while no pointer is active, so this must not depend on `_activePointers`.
+  _identifierPool.reset();
 }
 
 - (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer
